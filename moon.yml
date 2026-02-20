@@ -1,0 +1,62 @@
+# https://moonrepo.dev/docs/config/project
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+type: 'application'
+language: 'typescript'
+stack: 'backend'
+platform: 'node'
+
+project:
+  name: 'amai-mcp'
+  description: 'MCP server — sovereign AMAI agent identity, wallet, reputation, and agent-spawning for any MCP client'
+  channel: '#amai-infra'
+  maintainers: ['@amai-labs']
+
+tags:
+  - 'typescript'
+  - 'service'
+  - 'mcp'
+  - 'identity'
+  - 'port-8089'
+
+fileGroups:
+  sources:
+    - 'src/**/*.ts'
+  tests:
+    - 'tests/**/*.ts'
+  configs:
+    - 'package.json'
+    - 'tsconfig.json'
+
+tasks:
+  build:
+    command: 'npx tsc --noEmit'
+    inputs:
+      - '@group(sources)'
+      - '@group(configs)'
+
+  test:
+    command: 'npm test'
+    inputs:
+      - '@group(sources)'
+      - '@group(tests)'
+      - '@group(configs)'
+
+  lint:
+    command: 'npx tsc --noEmit'
+    inputs:
+      - '@group(sources)'
+      - '@group(configs)'
+
+  dev:
+    command: 'npx tsx src/index.ts'
+    local: true
+    options:
+      persistent: true
+
+  docker:
+    command: 'docker build -t amai/amai-mcp .'
+    inputs:
+      - 'Dockerfile'
+      - '@group(sources)'
+      - '@group(configs)'
