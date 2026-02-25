@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { loadConfig } from "./config.js";
 import { initDb } from "./db.js";
 import { runMigrations } from "./migrate.js";
-import { ensureIdentity, loadIdentityByToken } from "./identity.js";
+import { ensureIdentity, loadIdentityByToken, syncAllIdentitiesWithIdService } from "./identity.js";
 import { buildInstructions } from "./instructions.js";
 import type { LocalIdentity } from "./types.js";
 
@@ -28,6 +28,10 @@ const config = loadConfig();
 
 const sql = initDb(config);
 await runMigrations(sql);
+
+// Re-register all stored identities with id-service (id-service is in-memory,
+// loses state on restart — this ensures existing MCP clients stay registered)
+await syncAllIdentitiesWithIdService(config);
 
 // ── Session Management ───────────────────────────────────────
 
@@ -119,21 +123,18 @@ app.post("/mcp", async (req, res) => {
 
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => randomUUID(),
+    onsessioninitialized: (newSessionId) => {
+      sessions.set(newSessionId, { transport, identity });
+    },
   });
+
+  transport.onclose = () => {
+    const sid = (transport as unknown as { sessionId?: string }).sessionId;
+    if (sid) sessions.delete(sid);
+  };
 
   const server = createMcpServer(identity);
   await server.connect(transport);
-
-  // Store session after connect (transport now has sessionId)
-  const newSessionId = (transport as unknown as { sessionId?: string }).sessionId;
-  if (newSessionId) {
-    sessions.set(newSessionId, { transport, identity });
-
-    // Clean up on close
-    transport.onclose = () => {
-      sessions.delete(newSessionId);
-    };
-  }
 
   await transport.handleRequest(req, res, req.body);
 });

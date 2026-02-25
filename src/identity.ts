@@ -58,21 +58,59 @@ async function registerWithIdService(
   config: Config,
   name: string,
   publicKeyPem: string,
+  privateKeyPem: string,
 ): Promise<{ identity_id: string; kid: string } | null> {
   try {
+    // Format timestamp to match Rust's DateTime<Utc>.to_rfc3339() output:
+    // JS toISOString() → "2026-02-24T17:40:00.123Z"
+    // Rust to_rfc3339() → "2026-02-24T17:40:00.123+00:00" (drops .000ms, uses +00:00 not Z)
+    const now = new Date();
+    const ms = now.getMilliseconds();
+    let isoBase = now.toISOString().replace(/Z$/, "");
+    // Remove .000 trailing zeros like Rust does (keeps non-zero ms)
+    if (ms === 0) isoBase = isoBase.replace(/\.000$/, "");
+    const timestamp = isoBase + "+00:00";
+
+    const nonce = crypto.randomBytes(32).toString("hex");
+    const signPayload = `${name}|${timestamp}|${nonce}`;
+    const signature = crypto
+      .sign(null, Buffer.from(signPayload), privateKeyPem)
+      .toString("base64");
+
     const resp = await fetch(`${config.idServiceUrl}/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, public_key_pem: publicKeyPem }),
+      body: JSON.stringify({
+        name,
+        public_key: publicKeyPem,
+        key_type: "ed25519",
+        signature,
+        timestamp,
+        nonce,
+      }),
     });
-    if (!resp.ok) return null;
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      console.error(`[amai-mcp] id-service registration failed (${resp.status}): ${text}`);
+      return null;
+    }
     const result = (await resp.json()) as {
       success: boolean;
-      data: { identity_id: string; kid: string };
+      data: { identity: { id: string } };
     };
     if (!result.success) return null;
-    return result.data;
-  } catch {
+    // kid = "kid_" + first 16 hex chars of SHA256(publicKeyPem) — mirrors id-service logic
+    const kid = "kid_" + crypto
+      .createHash("sha256")
+      .update(publicKeyPem)
+      .digest("hex")
+      .slice(0, 16);
+    return {
+      identity_id: result.data.identity.id,
+      kid,
+    };
+  } catch (e) {
+    console.error(`[amai-mcp] id-service registration error: ${(e as Error).message}`);
     return null;
   }
 }
@@ -141,6 +179,53 @@ export async function saveIdentity(identity: LocalIdentity): Promise<void> {
 }
 
 /**
+ * Re-register all stored identities with id-service on startup.
+ * id-service is in-memory — it loses state on restart. This ensures
+ * existing MCP identities are always known to id-service.
+ */
+export async function syncAllIdentitiesWithIdService(
+  config: Config,
+): Promise<void> {
+  const sql = db();
+  const rows = await sql`SELECT * FROM mcp.identities`;
+  let synced = 0;
+  for (const row of rows) {
+    const identity = toIdentity(row as Record<string, unknown>);
+    try {
+      const privateKeyPem = decryptPrivateKey(
+        identity.encryptedPrivateKey,
+        identity.iv,
+        identity.tag,
+        config.encryptionKey,
+      );
+      const result = await registerWithIdService(
+        config,
+        identity.name,
+        identity.publicKeyPem,
+        privateKeyPem,
+      );
+      if (result) {
+        // Update stored identity with real id-service identity_id + kid
+        if (result.identity_id !== identity.identityId || result.kid !== identity.kid) {
+          const sql = db();
+          await sql`
+            UPDATE mcp.identities
+            SET identity_id = ${result.identity_id}, kid = ${result.kid}
+            WHERE id = ${identity.id}
+          `;
+        }
+        synced++;
+      }
+    } catch {
+      // skip identities we can't decrypt
+    }
+  }
+  if (rows.length > 0) {
+    console.log(`[amai-mcp] Synced ${synced}/${rows.length} identities with id-service`);
+  }
+}
+
+/**
  * Ensure an identity exists for the MCP client.
  * If bearerToken is provided and matches a stored identity, return it.
  * Otherwise create a new identity, register with id-service, and store it.
@@ -170,6 +255,7 @@ export async function ensureIdentity(
     config,
     name,
     keyPair.publicKeyPem,
+    keyPair.privateKeyPem,
   );
 
   const id = generateId();
