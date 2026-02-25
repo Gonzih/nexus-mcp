@@ -18,29 +18,42 @@ export function registerSpawnTools(
   server.registerTool(
     "amai_spawn",
     {
-      description: "Spawn a new sub-agent via the shepherd service",
+      description: "Spawn a new sub-agent Docker container via the shepherd service. The agent runs amai/agent:latest with Anthropic provider.",
       inputSchema: {
         name: z.string().describe("Unique name for the agent"),
-        model: z.string().optional().describe("LLM model to use (default: minimax)"),
         systemPrompt: z.string().optional().describe("System prompt for the agent"),
-        maxTurns: z.number().optional().describe("Maximum conversation turns"),
-        timeout: z.number().optional().describe("Timeout in seconds per turn"),
+        maxTurns: z.number().optional().describe("Maximum conversation turns (default: 100)"),
+        task: z.string().optional().describe("Initial task to give the agent as its first message"),
       },
     },
-    async ({ name, model, systemPrompt, maxTurns, timeout }) => {
+    async ({ name, systemPrompt, maxTurns, task }) => {
       const id = getIdentity();
-      const envelope = buildSignedEnvelope(id, config, {
+      const anthropicKey = process.env.ANTHROPIC_API_KEY || "";
+      // Step 1: register the agent definition
+      const regEnvelope = buildSignedEnvelope(id, config, {
         name,
-        source: { type: "mcp", model: model || "minimax" },
+        description: systemPrompt || "AMAI sub-agent",
+        source: {
+          type: "docker",
+          image: "amai/agent",
+          tag: "latest",
+          configPath: "/etc/amai/anthropic.toml",
+        },
         config: {
-          systemPrompt: systemPrompt || "You are an AMAI agent.",
+          systemPrompt: systemPrompt || "You are an AMAI sub-agent. Execute tasks efficiently.",
           maxTurns: maxTurns || 100,
-          timeout: timeout || 30,
+          timeout: 30,
+          env: anthropicKey ? { ANTHROPIC_API_KEY: anthropicKey } : {},
         },
       });
       try {
-        const result = await shepherdClient.spawnAgent(config, envelope);
-        return text(JSON.stringify(result));
+        const agentDef = await shepherdClient.spawnAgent(config, regEnvelope) as { id: string };
+        // Step 2: start a session (task is passed via amai_message after startup)
+        const startEnvelope = buildSignedEnvelope(id, config, {
+          env: anthropicKey ? { ANTHROPIC_API_KEY: anthropicKey } : {},
+        });
+        const session = await shepherdClient.startAgent(config, startEnvelope, agentDef.id);
+        return text(JSON.stringify({ agent: agentDef, session }));
       } catch (e) {
         return text(JSON.stringify({ error: (e as Error).message }));
       }

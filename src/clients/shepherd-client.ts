@@ -44,6 +44,14 @@ export async function spawnAgent(
   return post(config, "/agents", envelope);
 }
 
+export async function startAgent(
+  config: Config,
+  envelope: SignedEnvelope,
+  agentId: string,
+): Promise<unknown> {
+  return post(config, `/agents/${agentId}/start`, envelope);
+}
+
 export async function stopAgent(
   config: Config,
   envelope: SignedEnvelope,
