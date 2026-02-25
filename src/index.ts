@@ -12,6 +12,7 @@ import type { LocalIdentity } from "./types.js";
 // Tools
 import { registerIdentityTools } from "./tools/identity.js";
 import { registerCapitalTools } from "./tools/capital.js";
+import { registerContractTools } from "./tools/contracts.js";
 import { registerSpawnTools } from "./tools/spawn.js";
 import { registerTeamTools } from "./tools/teams.js";
 import { registerObserveTools } from "./tools/observe.js";
@@ -47,9 +48,10 @@ function createMcpServer(identity: LocalIdentity): McpServer {
 
   const getIdentity = () => identity;
 
-  // Register all tools (20 total)
+  // Register all tools (25 total)
   registerIdentityTools(server, config, getIdentity);
   registerCapitalTools(server, config, getIdentity);
+  registerContractTools(server, config, getIdentity);
   registerSpawnTools(server, config, getIdentity);
   registerTeamTools(server, config, getIdentity);
   registerObserveTools(server, config, getIdentity);
@@ -90,7 +92,7 @@ app.get("/", (_req, res) => {
       transport: "streamable-http",
       endpoint: "/mcp",
     },
-    tools: 20,
+    tools: 25,
     resources: 5,
     prompts: 3,
   });
